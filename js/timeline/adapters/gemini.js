@@ -132,16 +132,9 @@ class GeminiAdapter extends SiteAdapter {
     }
 
     extractText(element) {
-        // Extract from .query-text-line elements
         const lines = element.querySelectorAll('.query-text-line');
-        const texts = Array.from(lines).map(line => {
-            // Filter out Angular comment nodes and get text
-            return Array.from(line.childNodes)
-                .filter(node => node.nodeType === Node.TEXT_NODE)
-                .map(node => node.textContent)
-                .join('');
-        });
-        const text = texts.join(' ').replace(/\s+/g, ' ').trim();
+        // Element.textContent includes nested spans and skips Angular comments.
+        const text = Array.from(lines, line => line.textContent).join(' ').replace(/\s+/g, ' ').trim();
         return text || '[图片或文件]';
     }
     

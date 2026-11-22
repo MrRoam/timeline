@@ -128,10 +128,14 @@ test('GeminiAdapter recognizes user-query messages, extracts text ignoring Angul
     const turnWrap = new Element('div', { attrs: { id: 'turn-1' } });
     turnWrap.id = 'turn-1';
     const query = new Element('user-query');
-    const line = new Element('div', { attrs: { class: 'query-text-line' } });
-    const textNode = { nodeType: 3, textContent: 'Gemini 测试问题' };
-    Object.defineProperty(line, 'childNodes', { value: [{ nodeType: 8, textContent: 'ng-comment' }, textNode] });
-    query.append(line);
+    const line = new Element('p', { attrs: { class: 'query-text-line' } });
+    const prompt = new Element('span', { text: 'Gemini 测试问题' });
+    line.append(prompt);
+    Object.defineProperty(line, 'childNodes', { value: [{ nodeType: 8, textContent: 'ng-comment' }, prompt] });
+    const directLine = new Element('p', { text: '第二行', attrs: { class: 'query-text-line' } });
+    Object.defineProperty(directLine, 'childNodes', { value: [{ nodeType: 3, textContent: '第二行' }] });
+    const attachment = new Element('button', { text: '课件.pdf' });
+    query.append(attachment, line);
     turnWrap.append(query);
     scroller.append(turnWrap);
     document.body.append(scroller);
@@ -148,6 +152,8 @@ test('GeminiAdapter recognizes user-query messages, extracts text ignoring Angul
     assert.equal(adapter.extractConversationId('/app/conv-1'), 'conv-1');
     assert.equal(adapter.generateTurnId(query, 0), 'gemini-turn-1');
     assert.equal(adapter.extractText(query), 'Gemini 测试问题');
+    query.append(directLine);
+    assert.equal(adapter.extractText(query), 'Gemini 测试问题 第二行');
     assert.equal(adapter.observesTimelineMarkerText(), true);
 
     const manager = new context.TimelineManager(adapter);
@@ -167,10 +173,14 @@ test('GeminiAdapter recognizes user-query messages, extracts text ignoring Angul
 
     assert.equal(manager.markers.length, 1);
     assert.equal(manager.markers[0].id, 'gemini-turn-1');
-    assert.equal(manager.markers[0].summary, 'Gemini 测试问题');
+    assert.equal(manager.markers[0].summary, 'Gemini 测试问题 第二行');
 
     // Gemini 编辑或延迟填充提问文本时应同步刷新摘要。
-    textNode.textContent = 'Gemini 更新后的问题';
+    prompt.textContent = 'Gemini 更新后的问题';
     manager.recalculateAndRenderMarkers();
-    assert.equal(manager.markers[0].summary, 'Gemini 更新后的问题');
+    assert.equal(manager.markers[0].summary, 'Gemini 更新后的问题 第二行');
+
+    line.remove();
+    directLine.remove();
+    assert.equal(adapter.extractText(query), '[图片或文件]');
 });
