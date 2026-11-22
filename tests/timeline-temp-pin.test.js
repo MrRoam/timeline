@@ -1007,6 +1007,63 @@ test('auto bottom jump prefers the scroll position captured at message send', ()
     assert.equal(manager.temporaryPin.scrollTop, 450);
 });
 
+test('an automatic pin stays beside the original question when earlier content grows during the jump', () => {
+    const { manager, document } = createManager();
+    const [first, second, third] = [100, 400, 800].map((offsetTop, index) => ({
+        ...makeMarker(document, `chatgpt-${index}`), offsetTop,
+    }));
+    manager.markers = [first, second, third];
+    manager.ui.wrapper = document.createElement('div');
+    manager.ui.timelineBar.clientHeight = 400;
+    manager.getTrackPadding = () => 16;
+    manager.getCompactGap = () => 12;
+    manager.detectCssVarTopSupport = () => false;
+    manager.scrollContainer = { scrollTop: 450, scrollHeight: 6000, clientHeight: 800 };
+    manager._capturePotentialMessageSendSnapshot();
+
+    second.offsetTop += 500;
+    third.offsetTop += 500;
+    manager.markers.push({ ...makeMarker(document, 'new-question'), offsetTop: 6500 });
+    manager.scrollContainer.scrollHeight = 7500;
+    manager.scrollContainer.scrollTop = 6700;
+
+    assert.equal(manager._maybeApplyPendingAutoBottomJumpPin(), true);
+    assert.equal(manager.temporaryPin.slotIndex, 2);
+});
+
+test('a flashing return point keeps its own slot when history loads and the existing pin belongs to another question', () => {
+    const { manager, document } = createManager();
+    const [first, second, third] = [100, 400, 800].map((offsetTop, index) => ({
+        ...makeMarker(document, `chatgpt-${index}`), offsetTop,
+    }));
+    manager.markers = [first, second, third];
+    manager.ui.wrapper = document.createElement('div');
+    manager.ui.timelineBar.clientHeight = 400;
+    manager.getTrackPadding = () => 16;
+    manager.getCompactGap = () => 12;
+    manager.detectCssVarTopSupport = () => false;
+    manager.scrollContainer = { scrollTop: 450, scrollHeight: 6000, clientHeight: 800 };
+    manager.setTemporaryPinAtScrollTop(100, first.id);
+    manager._capturePotentialMessageSendSnapshot();
+
+    manager.markers.push({ ...makeMarker(document, 'new-question'), offsetTop: 5300 });
+    manager.scrollContainer.scrollTop = 5200;
+    manager.updateTimelineGeometry();
+    assert.equal(manager._maybeApplyPendingAutoBottomJumpPin(), true);
+    const candidate = manager.ui.trackContent.querySelector('.timeline-pin-marker-flash');
+    const expectedY = () => `${(manager.yPositions.at(-3) + manager.yPositions.at(-2)) / 2}px`;
+    assert.equal(candidate.style.getPropertyValue('--timeline-pin-y'), expectedY());
+
+    manager.markers.unshift({ ...makeMarker(document, 'older-question'), offsetTop: 0 });
+    manager.updateTimelineGeometry();
+    assert.equal(candidate.style.getPropertyValue('--timeline-pin-y'), expectedY());
+    assert.equal(manager.temporaryPin.sourceMarkerId, first.id);
+
+    candidate.dispatchEvent({ type: 'click' });
+    assert.equal(manager.temporaryPin.slotIndex, 3);
+    assert.equal(manager.temporaryPin.scrollTop, 450);
+});
+
 test('auto bottom jump does not reuse a stale middle position when message send starts at the bottom', () => {
     const { manager, document } = createManager();
     const first = makeMarker(document, 'chatgpt-1');
@@ -1060,7 +1117,7 @@ test('send snapshot survives a jump before markers refresh and a response delaye
     assert.equal(manager.temporaryPin.scrollTop, 450);
     manager._recordScrollSnapshot();
     assert.equal(manager._captureAutoBottomJumpCandidate(1, 2), false);
-    assert.equal(manager.autoBottomJumpFlashMarker, null);
+    assert.equal(manager.autoBottomJumpFlash, null);
 });
 
 test('actual bottom position blocks a false return point even when the active marker is stale', () => {

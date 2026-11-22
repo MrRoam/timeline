@@ -218,7 +218,7 @@ class TimelineManager {
         this.pinNavigationActive = false;
         this.PIN_NAVIGATION_TOLERANCE = 4;
         this.pendingAutoBottomJump = null;
-        this.autoBottomJumpFlashMarker = null;
+        this.autoBottomJumpFlash = null;
         this.autoBottomJumpFlashTimer = null;
         this._lastScrollSnapshot = null;
         this._lastPreBottomScrollSnapshot = null;
@@ -2723,6 +2723,7 @@ class TimelineManager {
         return {
             scrollTop,
             anchor: this.captureScrollAnchor(scrollTop),
+            slotAnchor: this.captureTemporaryPinSlotAnchor(scrollTop),
             activeIndex,
             totalCount,
             isLast: activeIndex === totalCount - 1,
@@ -2825,16 +2826,12 @@ class TimelineManager {
 
         if (!sendSnapshotUsable && !snapshotUsable && !overwrittenSnapshotUsable) return false;
 
-        const capturedScrollTop = sendSnapshotUsable
-            ? sendSnapshot.scrollTop
-            : snapshotUsable
-                ? snapshot.scrollTop
-                : preBottomSnapshot.scrollTop;
-        if (!Number.isFinite(capturedScrollTop)) return false;
+        const origin = sendSnapshotUsable ? sendSnapshot : snapshotUsable ? snapshot : preBottomSnapshot;
 
         this.pendingAutoBottomJump = {
-            scrollTop: Math.max(0, capturedScrollTop),
-            anchor: (sendSnapshotUsable ? sendSnapshot : snapshotUsable ? snapshot : preBottomSnapshot).anchor,
+            scrollTop: Math.max(0, origin.scrollTop),
+            anchor: origin.anchor,
+            slotAnchor: origin.slotAnchor,
             previousCount,
             currentCount,
             createdAt: now,
@@ -2860,6 +2857,7 @@ class TimelineManager {
             this.pendingAutoBottomJump = {
                 scrollTop: send.scrollTop,
                 anchor: send.anchor,
+                slotAnchor: send.slotAnchor,
                 previousCount: send.totalCount,
                 currentCount: this.markers.length,
                 createdAt: send.timestamp,
@@ -2899,14 +2897,14 @@ class TimelineManager {
         this._lastPreBottomScrollSnapshot = null;
 
         if (this.temporaryPin) {
-            return this._showAutoBottomJumpFlashCandidate(pending.scrollTop, this.AUTO_BOTTOM_JUMP_CONFIRM_MS, pending.anchor);
+            return this._showAutoBottomJumpFlashCandidate(pending);
         }
 
-        return this.setTemporaryPinAtScrollTop(pending.scrollTop, null, pending.anchor);
+        return this.setTemporaryPinAtScrollTop(pending.scrollTop, null, pending);
     }
 
-    _showAutoBottomJumpFlashCandidate(scrollTop, durationMs = this.AUTO_BOTTOM_JUMP_CONFIRM_MS, anchor = null) {
-        if (!this.ui?.trackContent || !Number.isFinite(scrollTop)) return false;
+    _showAutoBottomJumpFlashCandidate(position) {
+        if (!this.ui?.trackContent || !Number.isFinite(position.scrollTop)) return false;
 
         this._clearAutoBottomJumpFlashCandidate();
 
@@ -2914,19 +2912,18 @@ class TimelineManager {
         pinMarker.className = 'timeline-pin-marker timeline-pin-marker-flash';
         pinMarker.type = 'button';
         pinMarker.setAttribute('aria-label', chrome.i18n.getMessage('useNewReturnPoint') || 'Use new return point');
-        pinMarker.style.setProperty('--timeline-pin-y', `${this.getTemporaryPinTrackY(scrollTop)}px`);
+        pinMarker.style.setProperty('--timeline-pin-y', `${this.getTemporaryPinTrackY(position)}px`);
 
         pinMarker.addEventListener('click', (e) => {
             e.stopPropagation();
-            this._clearAutoBottomJumpFlashCandidate();
-            this.setTemporaryPinAtScrollTop(scrollTop, null, anchor);
+            this.setTemporaryPinAtScrollTop(position.scrollTop, null, position);
         });
 
         this.ui.trackContent.appendChild(pinMarker);
-        this.autoBottomJumpFlashMarker = pinMarker;
+        this.autoBottomJumpFlash = { element: pinMarker, position };
         this.autoBottomJumpFlashTimer = setTimeout(() => {
             this._clearAutoBottomJumpFlashCandidate();
-        }, durationMs);
+        }, this.AUTO_BOTTOM_JUMP_CONFIRM_MS);
         return true;
     }
 
@@ -2936,11 +2933,8 @@ class TimelineManager {
             this.autoBottomJumpFlashTimer = null;
         }
 
-        if (this.autoBottomJumpFlashMarker) {
-            try { TimelineUtils.removeElementSafe?.(this.autoBottomJumpFlashMarker); } catch {}
-            try { this.autoBottomJumpFlashMarker.remove?.(); } catch {}
-            this.autoBottomJumpFlashMarker = null;
-        }
+        this.autoBottomJumpFlash?.element.remove();
+        this.autoBottomJumpFlash = null;
     }
     
     handleTemporaryPinShortcut(event) {
@@ -3050,17 +3044,33 @@ class TimelineManager {
         return Math.max(0, Math.min(1, Math.round(n * 1000000) / 1000000));
     }
 
+    captureTemporaryPinSlotAnchor(scrollTop) {
+        const readingLine = scrollTop + (this.adapter.getScrollOffset?.() ?? 0);
+        let precedingId = null;
+        for (const marker of this.markers) {
+            // 未挂载的接口节点没有可用的滚动坐标。
+            if (this._apiTimelineMode && !marker.element?.isConnected) continue;
+            if (!Number.isFinite(marker.offsetTop)) return null;
+            if (marker.offsetTop > readingLine) {
+                return { markerId: precedingId ?? marker.id, after: precedingId !== null };
+            }
+            precedingId = marker.id;
+        }
+        return precedingId === null ? null : { markerId: precedingId, after: true };
+    }
+
     /**
      * Pin 只表示位于哪两个问题之间，不再表示区间内的百分比。
      * 返回值是独立槽位索引：0 在第一个问题前，N 在最后一个问题后。
      */
-    getTemporaryPinSlotIndex(scrollTop, sourceMarkerId = this.temporaryPin?.sourceMarkerId) {
+    getTemporaryPinSlotIndex(scrollTop, sourceMarkerId = null, slotAnchor = null) {
         const markerCount = this.markers.length;
         if (markerCount === 0) return 0;
 
-        if (sourceMarkerId) {
-            const markerIndex = this.markers.findIndex(marker => marker.id === sourceMarkerId);
-            if (markerIndex >= 0) return Math.min(markerCount, markerIndex + 1);
+        const markerId = sourceMarkerId ?? slotAnchor?.markerId;
+        if (markerId != null) {
+            const markerIndex = this.markers.findIndex(marker => marker.id === markerId);
+            if (markerIndex >= 0) return markerIndex + (sourceMarkerId != null || slotAnchor.after ? 1 : 0);
         }
 
         const scrollOffset = this.adapter?.getScrollOffset?.() ?? 0;
@@ -3074,17 +3084,10 @@ class TimelineManager {
         return Math.max(0, Math.min(markerCount, Math.round(this.getTemporaryPinVisualN(scrollTop) * markerCount)));
     }
 
-    getTemporaryPinTrackY(scrollTop, sourceMarkerId = this.temporaryPin?.sourceMarkerId) {
-        if (
-            this.temporaryPin &&
-            this.temporaryPin.scrollTop === scrollTop &&
-            this.temporaryPin.sourceMarkerId === sourceMarkerId &&
-            Number.isFinite(this.temporaryPin.trackY)
-        ) {
-            return this.temporaryPin.trackY;
-        }
+    getTemporaryPinTrackY({ scrollTop, sourceMarkerId, slotAnchor, trackY }) {
+        if (Number.isFinite(trackY)) return trackY;
 
-        const slotIndex = this.getTemporaryPinSlotIndex(scrollTop, sourceMarkerId);
+        const slotIndex = this.getTemporaryPinSlotIndex(scrollTop, sourceMarkerId, slotAnchor);
         const markerCount = this.markers.length;
         let gap = 12;
         try { gap = this.getCompactGap(); } catch {}
@@ -3100,7 +3103,7 @@ class TimelineManager {
         return pad + slotIndex * gap;
     }
 
-    setTemporaryPinAtScrollTop(scrollTop, sourceMarkerId = null, anchor = this.captureScrollAnchor(scrollTop)) {
+    setTemporaryPinAtScrollTop(scrollTop, sourceMarkerId = null, position = null) {
         if (!Number.isFinite(scrollTop)) return false;
 
         this._clearAutoBottomJumpFlashCandidate();
@@ -3115,7 +3118,8 @@ class TimelineManager {
 
         this.temporaryPin = {
             scrollTop,
-            anchor,
+            anchor: position ? position.anchor : this.captureScrollAnchor(scrollTop),
+            slotAnchor: position?.slotAnchor,
             sourceMarkerId,
             visualN: this.getTemporaryPinVisualN(scrollTop),
         };
@@ -3127,7 +3131,7 @@ class TimelineManager {
         if (this.ui?.wrapper && this.ui?.trackContent) {
             this.updateTimelineGeometry();
         } else {
-            this.temporaryPin.trackY = this.getTemporaryPinTrackY(scrollTop, sourceMarkerId);
+            this.temporaryPin.trackY = this.getTemporaryPinTrackY(this.temporaryPin);
             this.renderPinMarkers();
         }
         this.updateTempPinButtonState();
@@ -3821,9 +3825,10 @@ class TimelineManager {
         const H = this.ui.timelineBar.clientHeight || 0;
         const pad = this.getTrackPadding();
         const N = this.markers.length;
-        const hasPinSlot = !!this.temporaryPin;
+        const pin = this.temporaryPin;
+        const hasPinSlot = !!pin;
         const pinSlotIndex = hasPinSlot
-            ? this.getTemporaryPinSlotIndex(this.temporaryPin.scrollTop, this.temporaryPin.sourceMarkerId)
+            ? this.getTemporaryPinSlotIndex(pin.scrollTop, pin.sourceMarkerId, pin.slotAnchor)
             : -1;
 
         const gap = this.getCompactGap();
@@ -5256,6 +5261,11 @@ class TimelineManager {
     renderPinMarkers() {
         if (!this.ui?.timelineBar || !this.ui?.trackContent) return;
 
+        const flash = this.autoBottomJumpFlash;
+        if (flash) {
+            flash.element.style.setProperty('--timeline-pin-y', `${this.getTemporaryPinTrackY(flash.position)}px`);
+        }
+
         const tempPins = this.ui.timelineBar.querySelectorAll('.timeline-pin-marker');
         tempPins.forEach(pin => {
             if (!pin.classList.contains('timeline-pin-marker-flash')) {
@@ -5279,7 +5289,7 @@ class TimelineManager {
         }
         pinMarker.style.setProperty(
             '--timeline-pin-y',
-            `${this.getTemporaryPinTrackY(this.temporaryPin.scrollTop, this.temporaryPin.sourceMarkerId)}px`
+            `${this.getTemporaryPinTrackY(this.temporaryPin)}px`
         );
 
         pinMarker.addEventListener('click', (e) => {

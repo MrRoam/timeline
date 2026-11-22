@@ -224,8 +224,14 @@
     check('pin returns to the same answer after history expands', Math.abs(topOf(readingAnswer) - readingTop) <= 3,
       { before: readingTop, after: topOf(readingAnswer) });
 
-    // Append a new question and stream its reply through actual MutationObservers.
+    // Capture a send while reading history, then let the host append and stream the reply.
     manager.cancelScrollNavigation();
+    manager.clearTemporaryPin();
+    manager.setScrollTop(manager._getMessageContentTop(readingAnswer) + 80);
+    const sendButton = document.createElement('button');
+    sendButton.id = 'composer-submit-button';
+    thread.after(sendButton);
+    sendButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
     const readingBeforeStream = topOf(readingAnswer);
     for (const role of ['user', 'assistant']) {
       const next = turn(`${role}-11`).cloneNode(true);
@@ -250,6 +256,19 @@
       manager.markers.length === 13 && thread.children.length === 26
         && box(readingAnswer).textContent.includes('Answer') && Math.abs(topOf(readingAnswer) - readingBeforeStream) <= 3,
       { markers: manager.markers.length, children: thread.children.length, drift: topOf(readingAnswer) - readingBeforeStream });
+
+    box(turn('assistant-0')).style.height = '1120px';
+    main.scrollTop = main.scrollHeight - main.clientHeight;
+    await pause(200);
+    const pin = document.querySelector('.timeline-pin-marker-current');
+    check('automatic pin stays after the question being read before the jump',
+      !!pin && manager.temporaryPin.slotIndex === 3, { slotIndex: manager.temporaryPin?.slotIndex });
+    pin?.click();
+    await pause(250);
+    check('automatic pin returns to the same position inside the answer',
+      Math.abs(topOf(readingAnswer) - readingBeforeStream) <= 3,
+      { before: readingBeforeStream, after: topOf(readingAnswer) });
+    sendButton.remove();
 
     manager.smoothScrollTo(turn('user-10'), 300);
     await pause(60);
