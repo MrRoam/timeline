@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Real Chromium layout/observer regressions. No project dependencies are required.
-// Usage: node scripts/test-browser.js [--serve | --routes-only]
+// Usage: node scripts/test-browser.js [--serve | --routes-only | --new-chat-only]
 // Set TIMELINE_TEST_CHROME to select a Chrome/Chromium executable.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -53,9 +53,18 @@ function browser(...args) {
     try {
         const launch = process.env.TIMELINE_TEST_CHROME ? ['--executable-path', process.env.TIMELINE_TEST_CHROME] : [];
         console.log(await browser(...launch, 'open', url));
-        for (const mode of ['legacy', 'heading', 'print', 'virtual', 'key', 'native', 'document']) {
-            const suites = process.argv.includes('--routes-only') ? ['runRouteRegressions']
-                : [...(mode === 'key' ? ['runKeyHistoryRegressions'] : []), 'runScrollRegressions', 'runRouteRegressions'];
+        const newChatOnly = process.argv.includes('--new-chat-only');
+        const routesOnly = process.argv.includes('--routes-only');
+        const modes = newChatOnly ? ['legacy']
+            : ['legacy', 'heading', 'print', 'virtual', 'key', 'native', 'document'];
+        for (const mode of modes) {
+            const suites = [];
+            if (!newChatOnly && !routesOnly) {
+                if (mode === 'key') suites.push('runKeyHistoryRegressions');
+                suites.push('runScrollRegressions');
+            }
+            if (!newChatOnly) suites.push('runRouteRegressions');
+            if (mode === 'legacy') suites.push('runNewChatRegressions');
             for (const suite of suites) {
                 await browser('open', `${mode === 'native' ? url.replace('/c/', '/uc/') : url}?mode=${mode}`);
                 await browser('wait', '--fn', 'typeof timelineManagerInstance !== "undefined" && timelineManagerInstance?.markers.length === 12');

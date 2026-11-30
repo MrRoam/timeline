@@ -285,36 +285,45 @@ async function bootstrapTimeline() {
     // 不能在销毁某一条对话的时间轴时注销，否则后续慢加载会再次失效。
     let readinessCheckInFlight = false;
     if (window.DOMObserverManager && !unsubscribePageObserver) {
-        unsubscribePageObserver = window.DOMObserverManager.getInstance().subscribeBody('timeline-readiness', {
-            callback: () => {
-                // 页面自身的 history 调用发生在 MAIN world，隔离环境的包装可能收不到。
-                // 先处理路由，再检查旧实例和初始化状态，避免沿用上一条聊天的时间轴。
-                if (location.href !== currentUrl) {
-                    void handleUrlChange()
-                        .catch(e => console.error('[Timeline] Failed to handle route from DOM observer:', e));
-                    return;
+        const checkReadiness = () => {
+            // 页面自身的 history 调用发生在 MAIN world，隔离环境的包装可能收不到。
+            if (location.href !== currentUrl) {
+                void handleUrlChange()
+                    .catch(e => console.error('[Timeline] Failed to handle route from DOM observer:', e));
+                return;
+            }
+            if (readinessCheckInFlight || timelineInitInFlightVersion === initVersion) return;
+            if (timelineManagerInstance) {
+                const container = timelineManagerInstance.conversationContainer;
+                if (!container?.isConnected || currentAdapter?.isConversationContainerCurrent?.(container) === false) {
+                    timelineManagerInstance.ensureContainersUpToDate();
                 }
-                if (readinessCheckInFlight || timelineInitInFlight) return;
-                if (timelineManagerInstance) {
-                    const container = timelineManagerInstance.conversationContainer;
-                    if (!container?.isConnected || currentAdapter?.isConversationContainerCurrent?.(container) === false) {
-                        timelineManagerInstance.ensureContainersUpToDate();
-                    }
-                    return;
+                return;
+            }
+            readinessCheckInFlight = true;
+            const version = initVersion;
+            void (async () => {
+                if (await isConversationRoute() && await isPlatformEnabled() && await canInitialize()
+                    && version === initVersion) {
+                    await initializeTimeline(version);
                 }
-                readinessCheckInFlight = true;
-                const version = initVersion;
-                void (async () => {
-                    if (await isConversationRoute() && await isPlatformEnabled() && await canInitialize()
-                        && version === initVersion) {
-                        await initializeTimeline(version);
-                    }
-                })().catch(e => console.error('[Timeline] Failed to init from DOM observer:', e))
-                    .finally(() => { readinessCheckInFlight = false; });
-            },
-            throttle: 150,
-            debounce: 150
-        });
+            })().catch(e => console.error('[Timeline] Failed to init from DOM observer:', e))
+                .finally(() => { readinessCheckInFlight = false; });
+        };
+        const observer = window.DOMObserverManager.getInstance();
+        const options = { callback: checkReadiness, throttle: 150, debounce: 150 };
+        const unsubscribeBody = observer.subscribeBody('timeline-readiness', options);
+        const attributeFilter = currentAdapter?.getTimelineReadinessAttributeFilter?.();
+        // 新对话的面板可能已经挂载，随后只更新会话标识或可见性属性。
+        const unsubscribeAttributes = attributeFilter?.length && observer.subscribeContainer(
+            'timeline-readiness-attributes', document.body, {
+                ...options, observerOptions: { attributes: true, subtree: true, attributeFilter }
+            }
+        );
+        unsubscribePageObserver = () => {
+            unsubscribeBody();
+            if (unsubscribeAttributes) unsubscribeAttributes();
+        };
     }
 
     void initWithRetry(initVersion, TIMELINE_CONFIG.INIT_RETRY_DELAYS)

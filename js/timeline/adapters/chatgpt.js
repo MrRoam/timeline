@@ -43,7 +43,8 @@ class ChatGPTAdapter extends SiteAdapter {
     _isTimelineElementActive(element, visibility = new Map()) {
         if (!element) return false;
         if (visibility.has(element)) return visibility.get(element);
-        let active = !element.hasAttribute?.('hidden');
+        let active = !element.hasAttribute?.('hidden') && !element.hasAttribute?.('inert')
+            && element.getAttribute?.('aria-hidden') !== 'true';
         if (active) {
             try {
                 const style = window.getComputedStyle(element);
@@ -58,6 +59,13 @@ class ChatGPTAdapter extends SiteAdapter {
     }
 
     getTimelineQueryRoot(visibility = new Map()) {
+        const conversationId = this.extractConversationId(location.pathname);
+        if (conversationId) {
+            const current = Array.from(document.querySelectorAll('[data-chatgpt-conversation-selection-target]'))
+                .find(element => element.getAttribute('data-chatgpt-conversation-selection-target') === conversationId
+                    && this._isTimelineElementActive(element, visibility));
+            if (current) return current.closest('main') || current;
+        }
         return Array.from(document.querySelectorAll('main'))
             .find(main => this._isTimelineElementActive(main, visibility)) || document;
     }
@@ -65,9 +73,13 @@ class ChatGPTAdapter extends SiteAdapter {
     _queryTimelineElements(selector, scope = document) {
         const visibility = new Map();
         const root = scope === document ? this.getTimelineQueryRoot(visibility) : scope;
+        const conversationId = this.extractConversationId(location.pathname);
         // 不用尺寸或视口相交状态筛选：虚拟列表的空壳和 display:contents 消息仍然有效。
         return Array.from(root.querySelectorAll(selector))
-            .filter(element => this._isTimelineElementActive(element, visibility));
+            .filter(element => {
+                const owner = this._getTimelineScopeOwner(element);
+                return (!owner || owner === conversationId) && this._isTimelineElementActive(element, visibility);
+            });
     }
 
     getUserMessageElements(scope = document) {
@@ -78,6 +90,8 @@ class ChatGPTAdapter extends SiteAdapter {
 
     isConversationContainerCurrent(container) {
         if (!container?.isConnected || !this._isTimelineElementActive(container)) return false;
+        const owner = this._getTimelineScopeOwner(container);
+        if (owner && owner !== this.extractConversationId(location.pathname)) return false;
         const root = this.getTimelineQueryRoot();
         return root === document || root.contains(container);
     }
@@ -762,6 +776,12 @@ class ChatGPTAdapter extends SiteAdapter {
         return { characterData: true };
     }
 
+    getTimelineReadinessAttributeFilter() {
+        return ['data-chatgpt-conversation-selection-target', 'data-thread-find-target',
+            'data-turn-key', 'data-turn-id-container', 'data-turn', 'data-chatgpt-search-unit-key', 'data-message-role',
+            'hidden', 'aria-hidden', 'inert'];
+    }
+
     getTimelineStructureObserverRoot(container) {
         const root = this.getTimelineQueryRoot();
         return root !== document && root.contains(container) ? root : container;
@@ -959,7 +979,7 @@ class ChatGPTAdapter extends SiteAdapter {
     }
 
     _getTimelineScope(element) {
-        return element.closest('[data-thread-find-target="conversation"], [data-chatgpt-conversation-selection-target]')
+        return element.closest('[data-thread-find-target="conversation"], [data-chatgpt-conversation-selection-target], [data-conversation-transcript]')
             || element.closest('main');
     }
 
@@ -1243,8 +1263,8 @@ class ChatGPTAdapter extends SiteAdapter {
 
     findConversationContainer(firstMessage, context = {}) {
         if (!firstMessage) return null;
-        const transcript = firstMessage?.closest?.('[data-thread-find-target="conversation"], [data-chatgpt-conversation-selection-target]');
-        if (transcript) return transcript;
+        const scope = this._getTimelineScope(firstMessage);
+        if (scope && !scope.matches('main')) return scope;
         /**
          * 查找对话容器
          * 

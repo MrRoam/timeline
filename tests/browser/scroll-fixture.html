@@ -207,6 +207,63 @@
       { labels: labels() });
     return results;
   }
+  async function runNewChatRegressions() {
+    const results = [];
+    const labels = () => [...document.querySelectorAll('.ait-timeline-dot')].map(dot => dot.getAttribute('aria-label'));
+    const until = async predicate => {
+      const deadline = performance.now() + 2000;
+      while (!predicate() && performance.now() < deadline) await pause(25);
+      return predicate();
+    };
+    const oldMain = document.querySelector('main');
+    const nextMain = document.createElement('main');
+    const transcript = document.createElement('div');
+    transcript.setAttribute('data-thread-find-target', 'conversation');
+    const firstQuestion = document.createElement('div');
+    firstQuestion.setAttribute('data-turn-key', 'new-user');
+    firstQuestion.innerHTML = '<div data-chatgpt-search-unit-key="new-user:user" data-chatgpt-search-message-ids="new-user"><div data-user-message-bubble>First question</div></div>';
+    nextMain.appendChild(transcript);
+
+    // The host changes routes with its own History reference and retains the old pane.
+    const retries = TIMELINE_CONFIG.INIT_RETRY_DELAYS;
+    TIMELINE_CONFIG.INIT_RETRY_DELAYS = [25, 25];
+    try {
+      hostPushState({}, '', '/');
+      document.body.appendChild(nextMain);
+      results.push({ name: 'New chat clears the old timeline on the blank composer',
+        pass: await until(() => !timelineManagerInstance && currentUrl === location.href) && labels().length === 0 });
+      const firstChat = '11111111-1111-4111-8111-111111111111';
+      hostPushState({}, '', `/c/${firstChat}`);
+      transcript.setAttribute('data-chatgpt-conversation-selection-target', firstChat);
+      transcript.appendChild(firstQuestion);
+      results.push({ name: 'the new first question gets a timeline while the older main is still mounted',
+        pass: await until(() => labels().join() === 'First question') && timelineManagerInstance?.conversationContainer === transcript,
+        detail: { labels: labels(), oldPaneVisible: oldMain.getClientRects().length > 0 } });
+
+      hostPushState({}, '', '/');
+      oldMain.hidden = true;
+      firstQuestion.remove();
+      await until(() => !timelineManagerInstance && currentUrl === location.href);
+      const secondChat = '22222222-2222-4222-8222-222222222222';
+      hostPushState({}, '', `/c/${secondChat}`);
+      const laterQuestion = firstQuestion.cloneNode(true);
+      laterQuestion.setAttribute('data-turn-key', 'later-user');
+      laterQuestion.querySelector('[data-chatgpt-search-unit-key]').setAttribute('data-chatgpt-search-unit-key', 'later-user:user');
+      laterQuestion.querySelector('[data-chatgpt-search-message-ids]').setAttribute('data-chatgpt-search-message-ids', 'later-user');
+      laterQuestion.querySelector('[data-user-message-bubble]').textContent = 'Later question';
+      transcript.appendChild(laterQuestion);
+      await until(() => currentUrl === location.href);
+      await pause(375);
+      const pending = labels().length === 0;
+      // After initialization retries end, React promotes the mounted pane with an attribute change.
+      transcript.setAttribute('data-chatgpt-conversation-selection-target', secondChat);
+      results.push({ name: 'the first question loads when the mounted pane becomes current after retries',
+        pass: pending && await until(() => labels().join() === 'Later question'), detail: { pending, labels: labels() } });
+    } finally {
+      TIMELINE_CONFIG.INIT_RETRY_DELAYS = retries;
+    }
+    return results;
+  }
   async function runScrollRegressions() {
     if (mode === 'key') {
       for (const [shell, content] of unmountedHistory) shell.appendChild(content);
