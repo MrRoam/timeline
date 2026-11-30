@@ -429,6 +429,35 @@ test('togglePin creates a single temporary marker without writing pin storage', 
     );
 });
 
+test('Pin chat stays beside the first answer when later ChatGPT questions are unmounted', async () => {
+    const { manager, document } = createManager();
+    const first = { ...makeMarker(document, 'chatgpt-1'), offsetTop: 100 };
+    document.body.appendChild(first.element);
+    manager.markers = [first, ...[2, 3, 4].map(index => ({ id: `chatgpt-${index}`, element: null, offsetTop: 0 }))];
+    manager._apiTimelineMode = true;
+    manager.scrollContainer = { scrollTop: 7700, getBoundingClientRect: () => ({ top: 0 }) };
+    first.element.getBoundingClientRect = () => ({ top: 100 - manager.scrollContainer.scrollTop });
+    manager.ui.wrapper = document.createElement('div');
+    manager.ui.timelineBar.clientHeight = 400;
+    manager.getTrackPadding = () => 16;
+    manager.getCompactGap = () => 12;
+    manager.detectCssVarTopSupport = () => false;
+    manager.scheduleScrollSync = () => {};
+
+    assert.equal(await manager.toggleCurrentTemporaryPin(), true);
+    assert.equal(manager.temporaryPin.slotIndex, 1);
+    assert.equal(manager.temporaryPin.trackY, manager.yPositions[0] + 12);
+
+    // Rendering again must preserve the saved question even if the old pixel offset is stale.
+    first.offsetTop = 8000;
+    manager.updateTimelineGeometry();
+    assert.equal(manager.temporaryPin.slotIndex, 1);
+
+    manager.scrollContainer.scrollTop = 12000;
+    manager.ui.trackContent.querySelector('.timeline-pin-marker-current').dispatchEvent({ type: 'click' });
+    assert.equal(manager.scrollContainer.scrollTop, 7700);
+});
+
 test('clicking a temporary line marker scrolls back to the captured scroll position', async () => {
     const { manager, document } = createManager();
     const first = makeMarker(document, 'chatgpt-1');

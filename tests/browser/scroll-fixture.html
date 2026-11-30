@@ -105,6 +105,37 @@
     results.push({ name: 'unmounting history preserves both its markers and cached question text',
       pass: manager.markers.length === 12 && manager.markers[0].summary === 'Question 1',
       detail: { count: manager.markers.length, summary: manager.markers[0].summary } });
+
+    // ChatGPT can render only the first exchange while its API supplies all four prompts.
+    const firstQuestion = turn('user-0');
+    const firstAnswer = turn('assistant-0');
+    firstQuestion.appendChild(unmountedHistory.get(firstQuestion));
+    firstAnswer.appendChild(unmountedHistory.get(firstAnswer));
+    thread.replaceChildren(firstQuestion, firstAnswer);
+    box(firstAnswer).style.height = '1800px';
+    const entries = Array.from({ length: 4 }, (_, index) => ({ id: `user-${index}`, text: `Question ${index + 1}` }));
+    document.addEventListener('ait-gpt-user-texts-pull', () => {
+      document.dispatchEvent(new CustomEvent('ait-gpt-user-texts-result', {
+        detail: JSON.stringify({ conversationId: manager.conversationId, timeline: { entries, complete: true } })
+      }));
+    });
+    manager.recalculateAndRenderMarkers();
+    await pause(600);
+    manager.setScrollTop(manager._getMessageContentTop(firstAnswer) + 160);
+    const readingTop = topOf(firstAnswer);
+    manager.ui.tempPinBtn.click();
+    const pin = manager.ui.trackContent.querySelector('.timeline-pin-marker-current');
+    const mounted = manager.markers.filter(marker => marker.element?.isConnected).length;
+    const slotIndex = manager.temporaryPin?.slotIndex;
+    results.push({ name: 'Pin chat stays beside the first answer when later questions exist only in the API',
+      pass: manager._apiTimelineMode && manager.markers.length === 4 && mounted === 1 && !!pin && slotIndex === 1,
+      detail: { markers: manager.markers.length, mounted, slotIndex } });
+    manager.setScrollTop(manager._getScrollTop() + 340);
+    pin?.click();
+    await pause(250);
+    results.push({ name: 'the first-answer pin returns to the saved reading position',
+      pass: Math.abs(topOf(firstAnswer) - readingTop) <= 3,
+      detail: { before: readingTop, after: topOf(firstAnswer) } });
     return results;
   }
   async function runRouteRegressions() {

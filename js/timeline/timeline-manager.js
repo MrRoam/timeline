@@ -1011,13 +1011,13 @@ class TimelineManager {
         this.markers = entries.map((entry, index) => {
             const key = this.adapter.extractIndexFromTurnId?.(entry.id);
             const old = previous.get(entry.id);
-            const offsetTop = entry.element ? this._getMessageContentTop(entry.element) : 0;
-            const nodeHeight = entry.element ? this._getMessageHeight(entry.element) : 0;
+            const mounted = entry.element?.isConnected && this.adapter.isTimelineTargetReady?.(entry.element) !== false;
+            const offsetTop = mounted ? this._getMessageContentTop(entry.element) : null;
             return {
                 ...entry,
                 apiBacked: true,
                 offsetTop,
-                offsetBottom: offsetTop + nodeHeight,
+                offsetBottom: mounted ? offsetTop + this._getMessageHeight(entry.element) : null,
                 visualN: entries.length > 1 ? index / (entries.length - 1) : 0,
                 dotN: 0,
                 dotElement: null,
@@ -2955,7 +2955,8 @@ class TimelineManager {
             return false;
         }
 
-        return this.setTemporaryPinAtScrollTop(this.scrollContainer.scrollTop || 0);
+        if (this._apiTimelineMode) this._recalcMarkerPositions();
+        return this.setTemporaryPinAtScrollTop(this._getScrollTop());
     }
 
     updateTempPinButtonState() {
@@ -3048,15 +3049,16 @@ class TimelineManager {
         const readingLine = scrollTop + (this.adapter.getScrollOffset?.() ?? 0);
         let precedingId = null;
         for (const marker of this.markers) {
-            // 未挂载的接口节点没有可用的滚动坐标。
-            if (this._apiTimelineMode && !marker.element?.isConnected) continue;
+            // 虚拟列表中的提问可以有刻度而没有可测量的位置。
+            if (this._apiTimelineMode && (!marker.element?.isConnected || marker.offsetTop === null)) continue;
             if (!Number.isFinite(marker.offsetTop)) return null;
             if (marker.offsetTop > readingLine) {
                 return { markerId: precedingId ?? marker.id, after: precedingId !== null };
             }
             precedingId = marker.id;
         }
-        return precedingId === null ? null : { markerId: precedingId, after: true };
+        const markerId = precedingId ?? (this._apiTimelineMode ? this.pendingActiveId || this.activeTurnId : null);
+        return markerId === null ? null : { markerId, after: true };
     }
 
     /**
@@ -3075,9 +3077,9 @@ class TimelineManager {
 
         const scrollOffset = this.adapter?.getScrollOffset?.() ?? 0;
         const contentOffset = scrollTop + scrollOffset;
-        const hasUsableOffsets = this.markers.every(marker => Number.isFinite(Number(marker.offsetTop)));
+        const hasUsableOffsets = this.markers.every(marker => Number.isFinite(marker.offsetTop));
         if (hasUsableOffsets) {
-            const nextMarkerIndex = this.markers.findIndex(marker => Number(marker.offsetTop) > contentOffset);
+            const nextMarkerIndex = this.markers.findIndex(marker => marker.offsetTop > contentOffset);
             return nextMarkerIndex === -1 ? markerCount : nextMarkerIndex;
         }
 
@@ -3116,10 +3118,12 @@ class TimelineManager {
         this.pinned.clear();
         this.pinnedIndexes.clear();
 
+        let slotAnchor = position?.slotAnchor;
+        if (!position && sourceMarkerId == null) slotAnchor = this.captureTemporaryPinSlotAnchor(scrollTop);
         this.temporaryPin = {
             scrollTop,
             anchor: position ? position.anchor : this.captureScrollAnchor(scrollTop),
-            slotAnchor: position?.slotAnchor,
+            slotAnchor,
             sourceMarkerId,
             visualN: this.getTemporaryPinVisualN(scrollTop),
         };
@@ -4214,9 +4218,9 @@ class TimelineManager {
         if (!this.scrollContainer || this.markers.length === 0) return;
         if (this._apiTimelineMode) {
             this.markers.forEach(marker => {
-                if (!marker.element?.isConnected || this.adapter.isTimelineTargetReady?.(marker.element) === false) return;
-                marker.offsetTop = this._getMessageContentTop(marker.element);
-                marker.offsetBottom = marker.offsetTop + this._getMessageHeight(marker.element);
+                const mounted = marker.element?.isConnected && this.adapter.isTimelineTargetReady?.(marker.element) !== false;
+                marker.offsetTop = mounted ? this._getMessageContentTop(marker.element) : null;
+                marker.offsetBottom = mounted ? marker.offsetTop + this._getMessageHeight(marker.element) : null;
             });
             return;
         }
