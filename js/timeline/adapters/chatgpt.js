@@ -35,10 +35,13 @@ class ChatGPTAdapter extends SiteAdapter {
         this._previousTimelineTranscript = null;
         this._timelineTranscriptsByScope = new WeakMap();
         this._timelineRowOwners = new WeakMap();
+        this._promotedConversationIds = new Map();
     }
 
     static TEXT_CACHE_MAX_TEXT_LENGTH = 200;
     static TEXT_CACHE_MAX_ENTRIES = 3000;
+    static LOCAL_CONVERSATION_ID = /^local-chatgpt:[A-Za-z0-9_-]+$/;
+    static CONVERSATION_OWNER = 'data-chatgpt-conversation-selection-target';
 
     _isTimelineElementActive(element, visibility = new Map()) {
         if (!element) return false;
@@ -60,11 +63,36 @@ class ChatGPTAdapter extends SiteAdapter {
 
     getTimelineQueryRoot(visibility = new Map()) {
         const conversationId = this.extractConversationId(location.pathname);
-        if (conversationId) {
-            const current = Array.from(document.querySelectorAll('[data-chatgpt-conversation-selection-target]'))
-                .find(element => element.getAttribute('data-chatgpt-conversation-selection-target') === conversationId
-                    && this._isTimelineElementActive(element, visibility));
-            if (current) return current.closest('main') || current;
+        if (conversationId && !location.pathname.includes('/share/')) {
+            const attribute = ChatGPTAdapter.CONVERSATION_OWNER;
+            const panes = Array.from(document.querySelectorAll(`[${attribute}]`))
+                .filter(element => this._isTimelineElementActive(element, visibility));
+            const ownerOf = pane => pane.getAttribute(attribute);
+            const current = panes.find(pane => ownerOf(pane) === conversationId);
+            if (current) {
+                const previous = this._timelineTranscript;
+                if (previous?.scope && current.contains(previous.scope)
+                    && ChatGPTAdapter.LOCAL_CONVERSATION_ID.test(previous.conversationId)
+                    && !this._promotedConversationIds.has(previous.conversationId)
+                    && !ChatGPTAdapter.LOCAL_CONVERSATION_ID.test(conversationId)) {
+                    this._promotedConversationIds.set(previous.conversationId, conversationId);
+                }
+                return current;
+            }
+            if (!ChatGPTAdapter.LOCAL_CONVERSATION_ID.test(conversationId)) {
+                const promoted = panes.find(pane => this._promotedConversationIds.get(ownerOf(pane)) === conversationId);
+                if (promoted) return promoted;
+
+                // The active rail keeps its local owner after the address changes to the server ID.
+                // A local owner can only be associated once, including when its pane is remounted.
+                const pending = panes.filter(pane => pane.getAttribute('data-rail-chat-transcript') === 'true'
+                    && ChatGPTAdapter.LOCAL_CONVERSATION_ID.test(ownerOf(pane))
+                    && !this._promotedConversationIds.has(ownerOf(pane)));
+                if (pending.length === 1 && pending[0].querySelector('[data-user-message-bubble], [data-chatgpt-search-unit-key$=":user"]')) {
+                    this._promotedConversationIds.set(ownerOf(pending[0]), conversationId);
+                    return pending[0];
+                }
+            }
         }
         return Array.from(document.querySelectorAll('main'))
             .find(main => this._isTimelineElementActive(main, visibility)) || document;
@@ -90,9 +118,9 @@ class ChatGPTAdapter extends SiteAdapter {
 
     isConversationContainerCurrent(container) {
         if (!container?.isConnected || !this._isTimelineElementActive(container)) return false;
+        const root = this.getTimelineQueryRoot();
         const owner = this._getTimelineScopeOwner(container);
         if (owner && owner !== this.extractConversationId(location.pathname)) return false;
-        const root = this.getTimelineQueryRoot();
         return root === document || root.contains(container);
     }
 
@@ -778,7 +806,8 @@ class ChatGPTAdapter extends SiteAdapter {
 
     getTimelineReadinessAttributeFilter() {
         return ['data-chatgpt-conversation-selection-target', 'data-thread-find-target',
-            'data-turn-key', 'data-turn-id-container', 'data-turn', 'data-chatgpt-search-unit-key', 'data-message-role',
+            'data-turn-key', 'data-turn-id-container', 'data-turn', 'data-chatgpt-search-unit-key',
+            'data-chatgpt-search-message-ids', 'data-message-role', 'data-rail-chat-transcript',
             'hidden', 'aria-hidden', 'inert'];
     }
 
@@ -833,7 +862,8 @@ class ChatGPTAdapter extends SiteAdapter {
             groups.get(scope).push(element);
         }
 
-        const sameConversation = previous?.conversationId === conversationId;
+        const belongsToConversation = id => this._resolveConversationOwner(id, conversationId) === conversationId;
+        const sameConversation = belongsToConversation(previous?.conversationId);
         const outgoing = sameConversation ? this._previousTimelineTranscript : previous;
         const previousScopeVisible = previous?.scope?.isConnected && previous.scope.getClientRects?.().length !== 0;
 
@@ -857,18 +887,18 @@ class ChatGPTAdapter extends SiteAdapter {
             const available = rows.filter((element, index) => {
                 const ids = rowIds[index];
                 if (matchesSnapshot(ids)) return true;
-                if (known?.conversationId === conversationId) {
+                if (belongsToConversation(known?.conversationId)) {
                     if (known.excludedRows.has(element) || ids.some(id => known.excludedIds.has(id))) return false;
                     if (this._matchesTimelineTranscript(known, element, ids)) return true;
                 }
                 const rowOwner = this._timelineRowOwners.get(element);
-                if (rowOwner && rowOwner !== conversationId) return false;
+                if (rowOwner && !belongsToConversation(rowOwner)) return false;
                 // ChatGPT 明确标记的新面板可以显示共享历史和快照之外的提问。
                 if (owner === conversationId && scope !== outgoing?.scope) return true;
                 return !outgoing || !this._matchesTimelineTranscript(outgoing, element, ids);
             });
 
-            if (owner === conversationId || known?.conversationId === conversationId) {
+            if (owner === conversationId || belongsToConversation(known?.conversationId)) {
                 if (available.length) return available;
                 continue;
             }
@@ -918,10 +948,12 @@ class ChatGPTAdapter extends SiteAdapter {
         if (!conversationId || !elements.length) return;
         const scope = this._getTimelineScope(elements[0]);
         const known = scope ? this._timelineTranscriptsByScope.get(scope) : this._timelineTranscript;
-        if (this._timelineTranscript && this._timelineTranscript.conversationId !== conversationId) {
+        if (this._timelineTranscript
+            && this._resolveConversationOwner(this._timelineTranscript.conversationId, conversationId) !== conversationId) {
             this._previousTimelineTranscript = this._timelineTranscript;
         }
-        if (known?.conversationId === conversationId && known.scope === scope) {
+        if (this._resolveConversationOwner(known?.conversationId, conversationId) === conversationId && known.scope === scope) {
+            known.conversationId = conversationId;
             if (this._capturedTimelineConvId === conversationId) {
                 for (const id of this._capturedTimelineIds) known.snapshotIds.add(id);
             }
@@ -985,8 +1017,15 @@ class ChatGPTAdapter extends SiteAdapter {
 
     _getTimelineScopeOwner(scope) {
         if (location.pathname.includes('/share/')) return null;
-        return scope?.closest?.('[data-chatgpt-conversation-selection-target]')
-            ?.getAttribute('data-chatgpt-conversation-selection-target') || null;
+        const attribute = ChatGPTAdapter.CONVERSATION_OWNER;
+        const owner = scope?.closest?.(`[${attribute}]`)?.getAttribute(attribute) || null;
+        return this._promotedConversationIds.has(owner)
+            ? this._resolveConversationOwner(owner, this.extractConversationId(location.pathname))
+            : owner;
+    }
+
+    _resolveConversationOwner(owner, conversationId) {
+        return owner === conversationId ? owner : this._promotedConversationIds.get(owner) ?? owner;
     }
 
     _getTimelineElementIds(element) {
@@ -1191,41 +1230,7 @@ class ChatGPTAdapter extends SiteAdapter {
     }
 
     isConversationRoute(pathname) {
-        const segs = pathname.split('/').filter(Boolean);
-        
-        // 检查普通对话路径: /c/{id}
-        const cIndex = segs.findIndex(segment => segment === 'c' || segment === 'uc');
-        if (cIndex !== -1) {
-            const slug = segs[cIndex + 1];
-            if (typeof slug === 'string' && slug.length > 0 && /^[A-Za-z0-9_-]+$/.test(slug)) {
-                return true;
-            }
-        }
-        
-        // 检查 GPT 对话路径: /g/{gpt_id}/c/{conversation_id}
-        const gIndex = segs.indexOf('g');
-        if (gIndex !== -1 && segs[gIndex + 2] === 'c') {
-            const gptId = segs[gIndex + 1];
-            const conversationId = segs[gIndex + 3];
-            if (gptId && conversationId && 
-                /^[A-Za-z0-9_-]+$/.test(gptId) && 
-                /^[A-Za-z0-9_-]+$/.test(conversationId)) {
-                return true;
-            }
-        }
-        
-        // 检查分享页面路径: /share/{id} 或 /share/e/{id}
-        const shareIndex = segs.indexOf('share');
-        if (shareIndex !== -1) {
-            const shareId = segs[shareIndex + 1] === 'e'
-                ? segs[shareIndex + 2]
-                : segs[shareIndex + 1];
-            if (typeof shareId === 'string' && shareId.length > 0 && /^[A-Za-z0-9_-]+$/.test(shareId)) {
-                return true;
-            }
-        }
-        
-        return false;
+        return this.extractConversationId(pathname) !== null;
     }
 
     extractConversationId(pathname) {
@@ -1244,6 +1249,8 @@ class ChatGPTAdapter extends SiteAdapter {
             if (cIndex !== -1) {
                 const slug = segs[cIndex + 1];
                 if (slug && /^[A-Za-z0-9_-]+$/.test(slug)) return slug;
+                const localId = slug?.replace(/^local-chatgpt%3a/i, 'local-chatgpt:');
+                if (ChatGPTAdapter.LOCAL_CONVERSATION_ID.test(localId)) return localId;
             }
             
             // 尝试提取分享页面 ID: /share/{id} 或 /share/e/{id}

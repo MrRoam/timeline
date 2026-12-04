@@ -259,6 +259,72 @@
       transcript.setAttribute('data-chatgpt-conversation-selection-target', secondChat);
       results.push({ name: 'the first question loads when the mounted pane becomes current after retries',
         pass: pending && await until(() => labels().join() === 'Later question'), detail: { pending, labels: labels() } });
+
+      hostPushState({}, '', '/');
+      transcript.hidden = true;
+      await until(() => !timelineManagerInstance && currentUrl === location.href);
+
+      // The active rail transcript keeps its local owner even after the URL changes to a server ID.
+      const localOwner = 'local-chatgpt:33333333-3333-4333-8333-333333333333';
+      const localTranscript = transcript.cloneNode(false);
+      localTranscript.hidden = false;
+      localTranscript.setAttribute('data-rail-chat-transcript', 'true');
+      localTranscript.setAttribute('data-chatgpt-conversation-selection-target', localOwner);
+      localTranscript.innerHTML = firstQuestion.outerHTML;
+      hostPushState({}, '', `/c/${encodeURIComponent(localOwner)}`);
+      nextMain.appendChild(localTranscript);
+      results.push({ name: 'the first question loads on the encoded local chat URL',
+        pass: await until(() => labels().join() === 'First question'), detail: { labels: labels() } });
+
+      hostPushState({}, '', '/c/44444444-4444-4444-8444-444444444444');
+      results.push({ name: 'the first question survives the server URL with a local transcript owner',
+        pass: await until(() => labels().join() === 'First question' && currentUrl === location.href)
+          && timelineManagerInstance?.conversationContainer === localTranscript, detail: { labels: labels() } });
+
+      // An outgoing local transcript can stay visible during an unrelated route change.
+      const unrelatedChat = '55555555-5555-4555-8555-555555555555';
+      hostPushState({}, '', `/c/${unrelatedChat}`);
+      await until(() => currentUrl === location.href);
+      await pause(375);
+      results.push({ name: 'a retained local transcript does not load in an unrelated chat',
+        pass: labels().length === 0, detail: { labels: labels() } });
+
+      const confirmed = transcript.cloneNode(false);
+      confirmed.hidden = false;
+      confirmed.setAttribute('data-chatgpt-conversation-selection-target', unrelatedChat);
+      confirmed.innerHTML = firstQuestion.outerHTML.replaceAll('new-user', 'confirmed-user')
+        .replace('First question', 'Confirmed question');
+      nextMain.appendChild(confirmed);
+      results.push({ name: 'the confirmed transcript wins over the retained local transcript in the same main',
+        pass: await until(() => labels().join() === 'Confirmed question')
+          && timelineManagerInstance?.conversationContainer === confirmed, detail: { labels: labels() } });
+
+      hostPushState({}, '', '/');
+      confirmed.hidden = true;
+      await until(() => !timelineManagerInstance && currentUrl === location.href);
+      const fastOwner = 'local-chatgpt:66666666-6666-4666-8666-666666666666';
+      const fastChat = '77777777-7777-4777-8777-777777777777';
+      const fastTranscript = localTranscript.cloneNode(false);
+      fastTranscript.setAttribute('data-chatgpt-conversation-selection-target', fastOwner);
+      hostPushState({}, '', `/c/${encodeURIComponent(fastOwner)}`);
+      history.replaceState({}, '', `/c/${fastChat}`);
+      nextMain.appendChild(fastTranscript);
+      // The role marker arrives after the panel has mounted and all initial retries have ended.
+      fastTranscript.innerHTML = firstQuestion.outerHTML.replaceAll('new-user', 'fast-user')
+        .replace('First question', 'Fast question').replace('data-chatgpt-search-message-ids', 'data-pending-message-ids');
+      await until(() => currentUrl === location.href);
+      await pause(375);
+      const searchUnit = fastTranscript.querySelector('[data-pending-message-ids]');
+      searchUnit.setAttribute('data-chatgpt-search-message-ids', 'fast-user');
+      results.push({ name: 'the first question loads if the temporary URL was never observed',
+        pass: await until(() => labels().join() === 'Fast question')
+          && timelineManagerInstance?.conversationContainer === fastTranscript, detail: { labels: labels() } });
+
+      const secondQuestion = firstQuestion.outerHTML.replaceAll('new-user', 'fast-follow-up')
+        .replace('First question', 'Follow-up question');
+      fastTranscript.insertAdjacentHTML('beforeend', secondQuestion);
+      results.push({ name: 'the promoted transcript still tracks follow-up questions',
+        pass: await until(() => labels().join() === 'Fast question,Follow-up question'), detail: { labels: labels() } });
     } finally {
       TIMELINE_CONFIG.INIT_RETRY_DELAYS = retries;
     }
