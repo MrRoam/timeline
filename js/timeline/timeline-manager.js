@@ -2720,10 +2720,11 @@ class TimelineManager {
         const totalCount = this.markers.length;
         const scrollTop = this._getScrollTop();
         const { maxScrollTop, clientHeight } = this._getCleanScrollMetrics();
+        const anchor = this.captureScrollAnchor(scrollTop);
         return {
             scrollTop,
-            anchor: this.captureScrollAnchor(scrollTop),
-            slotAnchor: this.captureTemporaryPinSlotAnchor(scrollTop),
+            anchor,
+            slotAnchor: this.captureTemporaryPinSlotAnchor(scrollTop, anchor),
             activeIndex,
             totalCount,
             isLast: activeIndex === totalCount - 1,
@@ -3045,7 +3046,14 @@ class TimelineManager {
         return Math.max(0, Math.min(1, Math.round(n * 1000000) / 1000000));
     }
 
-    captureTemporaryPinSlotAnchor(scrollTop) {
+    captureTemporaryPinSlotAnchor(scrollTop, anchor) {
+        if (this._apiTimelineMode && anchor?.key) {
+            // 虚拟列表可能已替换当前轮次，而时间线仍引用旧元素。
+            // 如果阅读锚点能直接定位提问，两个位置应共用同一轮次。
+            const marker = this.markerMap.get(anchor.key.userId) || this._findMarkerByNodeKey(anchor.key.nodeId);
+            if (marker) return { markerId: marker.id, after: true };
+        }
+
         const readingLine = scrollTop + (this.adapter.getScrollOffset?.() ?? 0);
         let precedingId = null;
         for (const marker of this.markers) {
@@ -3118,11 +3126,12 @@ class TimelineManager {
         this.pinned.clear();
         this.pinnedIndexes.clear();
 
-        let slotAnchor = position?.slotAnchor;
-        if (!position && sourceMarkerId == null) slotAnchor = this.captureTemporaryPinSlotAnchor(scrollTop);
+        const anchor = position ? position.anchor : this.captureScrollAnchor(scrollTop);
+        const slotAnchor = position || sourceMarkerId != null
+            ? position?.slotAnchor : this.captureTemporaryPinSlotAnchor(scrollTop, anchor);
         this.temporaryPin = {
             scrollTop,
-            anchor: position ? position.anchor : this.captureScrollAnchor(scrollTop),
+            anchor,
             slotAnchor,
             sourceMarkerId,
             visualN: this.getTemporaryPinVisualN(scrollTop),

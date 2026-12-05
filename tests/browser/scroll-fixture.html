@@ -136,6 +136,47 @@
     results.push({ name: 'the first-answer pin returns to the saved reading position',
       pass: Math.abs(topOf(firstAnswer) - readingTop) <= 3,
       detail: { before: readingTop, after: topOf(firstAnswer) } });
+
+    // ChatGPT can put the prompt and answer in a single keyed wrapper, and
+    // replace that wrapper before the timeline's scheduled refresh runs.
+    manager.cancelScrollNavigation();
+    manager.clearTemporaryPin();
+    const [previousExchange, readingExchange, latestExchange] = [2, 3, 4].map(index => {
+      const shell = [...unmountedHistory.keys()].find(node => node.dataset.hostTurnId === `user-${index}`);
+      const answer = [...unmountedHistory.keys()].find(node => node.dataset.hostTurnId === `assistant-${index}`);
+      shell.append(unmountedHistory.get(shell), unmountedHistory.get(answer));
+      box(shell.lastElementChild).style.height = '1100px';
+      return shell;
+    });
+    thread.append(previousExchange, readingExchange);
+    manager.recalculateAndRenderMarkers();
+    await pause(300);
+    const sendButton = document.createElement('button');
+    sendButton.id = 'composer-submit-button';
+    thread.after(sendButton);
+    const replacement = readingExchange.cloneNode(true);
+    readingExchange.replaceWith(replacement);
+    manager.setScrollTop(manager._getMessageContentTop(replacement) + 240);
+    const beforeJump = topOf(replacement);
+    sendButton.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    const captured = manager._pendingMessageSendSnapshot;
+    entries.push({ id: 'user-4', text: 'Question 5' });
+    thread.appendChild(latestExchange);
+    manager.recalculateAndRenderMarkers();
+    const scroller = manager.scrollContainer;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    await pause(300);
+    const returnPin = manager.ui.trackContent.querySelector('.timeline-pin-marker-current');
+    results.push({ name: 'automatic pin stays beside the reading exchange when ChatGPT replaces its wrapper just before send',
+      pass: !!returnPin && manager.temporaryPin?.slotIndex === 4,
+      detail: { expected: 4, actual: manager.temporaryPin?.slotIndex,
+        readingTurn: captured?.anchor?.key.nodeId, slotAnchor: captured?.slotAnchor?.markerId } });
+    returnPin?.click();
+    await pause(250);
+    results.push({ name: 'automatic pin returns to the saved position in the replaced exchange',
+      pass: Math.abs(topOf(replacement) - beforeJump) <= 3,
+      detail: { before: beforeJump, after: topOf(replacement) } });
+    sendButton.remove();
     return results;
   }
   async function runRouteRegressions() {
