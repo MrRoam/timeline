@@ -179,6 +179,119 @@
     sendButton.remove();
     return results;
   }
+
+  async function runPinEdgeRegressions() {
+    const manager = timelineManagerInstance;
+    const scroller = manager.scrollContainer;
+    const entries = Array.from({ length: 4 }, (_, index) => ({ id: `user-${index}`, text: `Question ${index + 1}` }));
+    document.addEventListener('ait-gpt-user-texts-pull', () => {
+      document.dispatchEvent(new CustomEvent('ait-gpt-user-texts-result', {
+        detail: JSON.stringify({ conversationId: manager.conversationId, timeline: { entries, complete: true } })
+      }));
+    });
+    const templates = new Map([...unmountedHistory].map(([shell, content]) => [shell.dataset.hostTurnId, [shell, content]]));
+    const makeTurn = (role, index, searchOnly) => {
+      const [shell, content] = templates.get(`${role}-${index}`);
+      const message = content.cloneNode(true);
+      if (role === 'assistant') box(message).style.height = '1400px';
+      if (searchOnly) return message;
+      const turn = shell.cloneNode(false);
+      turn.appendChild(message);
+      return turn;
+    };
+    const form = document.createElement('form');
+    form.innerHTML = '<textarea id="prompt-textarea"></textarea><button id="composer-submit-button" type="button">Send</button>';
+    thread.after(form);
+    const results = [];
+    for (const scenario of ['unmarked', 'split', 'alias', 'search', 'late return', 'flash', 'flash in same gap']) {
+      const split = scenario === 'split' || scenario === 'search';
+      const searchOnly = scenario === 'search';
+      const hasExistingPin = scenario.startsWith('flash');
+      const sameGap = scenario === 'flash in same gap';
+      const previous = makeTurn('user', 2, searchOnly);
+      const previousAnswer = makeTurn('assistant', 2, searchOnly);
+      const question = makeTurn('user', 3, searchOnly);
+      const answer = makeTurn('assistant', 3, searchOnly);
+      if (scenario === 'alias') question.setAttribute('data-turn-key', 'wrapper-for-user-3');
+      if (!split) question.appendChild(answer.firstElementChild);
+      thread.setAttribute('data-thread-find-target', 'conversation');
+      thread.replaceChildren(previous, previousAnswer, question, ...(split ? [answer] : []));
+      entries.length = 4;
+      manager.clearTemporaryPin();
+      manager.cancelScrollNavigation();
+      manager._clearAutoBottomJumpTracking();
+      manager.adapter.prepareTimelineNodes({ force: true });
+      manager.recalculateAndRenderMarkers();
+      await pause(220);
+
+      // The host recreates a wrapper before the extension's observer marks its role.
+      const remounted = question.cloneNode(true);
+      remounted.removeAttribute('data-ait-turn');
+      question.replaceWith(remounted);
+      const reading = split ? answer : remounted;
+      if (hasExistingPin) {
+        const oldReading = sameGap ? reading : previousAnswer;
+        manager.setScrollTop(manager._getMessageContentTop(oldReading) + 180);
+        manager.ui.tempPinBtn.click();
+      }
+      manager.setScrollTop(manager._getMessageContentTop(reading) + 260);
+      const before = topOf(reading);
+      if (searchOnly) {
+        form.firstElementChild.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      } else {
+        form.lastElementChild.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true }));
+      }
+      const snapshot = manager._pendingMessageSendSnapshot;
+      const latest = makeTurn('user', 4, searchOnly);
+      const latestAnswer = makeTurn('assistant', 4, searchOnly);
+      entries.push({ id: 'user-4', text: 'Question 5' });
+      thread.append(latest, latestAnswer);
+      manager.recalculateAndRenderMarkers();
+      scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+      const deadline = performance.now() + 2500;
+      while (!(hasExistingPin ? manager.autoBottomJumpFlash : manager.temporaryPin)
+        && performance.now() < deadline) await pause(30);
+
+      let pin = manager.ui.trackContent.querySelector('.timeline-pin-marker-current');
+      if (hasExistingPin) {
+        const flash = manager.ui.trackContent.querySelector('.timeline-pin-marker-flash');
+        const center = button => button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2;
+        const candidatesBefore = flash && manager.markers.filter(marker => center(marker.dotElement) < center(flash)).length;
+        const separation = flash && pin ? Math.abs(center(pin) - center(flash)) : 0;
+        results.push({ name: `${scenario}: saved and flashing pins can both be clicked`,
+          pass: manager.temporaryPin?.slotIndex === (sameGap ? 4 : 3) && candidatesBefore === 4
+            && separation >= (pin?.getBoundingClientRect().height || 12),
+          detail: { existing: manager.temporaryPin?.slotIndex, candidate: candidatesBefore, separation } });
+        flash?.click();
+        pin = manager.ui.trackContent.querySelector('.timeline-pin-marker-current');
+      }
+      const slot = manager.temporaryPin?.slotIndex;
+      results.push({ name: `${scenario}: pin stays after question 4`, pass: !!pin && slot === 4,
+        detail: { slot, readingTurn: snapshot?.anchor?.key?.nodeId, slotAnchor: snapshot?.slotAnchor?.markerId } });
+
+      if (scenario === 'late return') {
+        const placeholder = document.createElement('section');
+        placeholder.style.height = `${reading.getBoundingClientRect().height}px`;
+        reading.replaceWith(placeholder);
+        setTimeout(() => {
+          box(previousAnswer).style.height = '1680px';
+          placeholder.replaceWith(reading);
+        }, 140);
+      } else {
+        box(previousAnswer).style.height = '1680px';
+      }
+      pin?.click();
+      const returnDeadline = performance.now() + 1700;
+      while (Math.abs(topOf(reading) - before) > 3 && performance.now() < returnDeadline) await pause(30);
+      const after = topOf(reading);
+      results.push({ name: `${scenario}: pin restores the same position after history grows`,
+        pass: !!pin && Math.abs(after - before) <= 3, detail: { before, after } });
+    }
+    manager.cancelScrollNavigation();
+    form.remove();
+    return results;
+  }
+
   async function runRouteRegressions() {
     const results = [];
     const check = (name, pass, detail) => results.push({ name, pass, detail });
@@ -499,3 +612,25 @@
   }
 </script>
 <!-- SCRIPTS -->
+<script>
+  if (mode === 'key' && new URLSearchParams(location.search).has('pin-check')) {
+    const report = document.createElement('pre');
+    report.setAttribute('role', 'status');
+    report.style.cssText = 'position:fixed;inset:12px auto auto 12px;z-index:2000;background:white;padding:12px;max-width:75vw;white-space:pre-wrap';
+    report.textContent = 'Running automatic pin regressions…';
+    document.body.appendChild(report);
+    (async () => {
+      const deadline = performance.now() + 5000;
+      while (typeof timelineManagerInstance === 'undefined' || timelineManagerInstance?.markers.length !== 12) {
+        if (performance.now() > deadline) throw new Error('Timeline did not initialize');
+        await pause(30);
+      }
+      const results = await runPinEdgeRegressions();
+      report.textContent = results.map(({ name, pass, detail }) => `${pass ? 'PASS' : 'FAIL'} ${name} ${JSON.stringify(detail)}`).join('\n');
+      report.dataset.result = results.every(result => result.pass) ? 'passed' : 'failed';
+    })().catch(error => {
+      report.textContent = String(error);
+      report.dataset.result = 'failed';
+    });
+  }
+</script>

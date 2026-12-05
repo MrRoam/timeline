@@ -1059,8 +1059,16 @@ class ChatGPTAdapter extends SiteAdapter {
             return this._queryTimelineElements('[data-message-role][id]');
         }
         if (this._usesVirtualizedTurnSelector) {
-            if (this._usesKeyTurnSelector) return this._queryTimelineElements('[data-turn-key][data-ait-turn], [data-turn-id-container][data-ait-turn]');
-            return this._queryTimelineElements('[data-turn-id-container][data-ait-turn]');
+            // A replacement row can appear before the observer adds data-ait-turn.
+            const selector = this._usesKeyTurnSelector
+                ? '[data-turn-key], [data-turn-id-container]' : '[data-turn-id-container]';
+            return this._queryTimelineElements(selector)
+                .filter(turn => !turn.parentElement?.closest(selector));
+        }
+        if (this._usesSearchTurnSelector) {
+            return this._queryTimelineElements(
+                '[data-thread-find-target="conversation"] [data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]'
+            ).filter(turn => /:(user|assistant)$/.test(turn.getAttribute('data-chatgpt-search-unit-key')));
         }
         if (this._usesHeadingTurnSelector) {
             return this._queryTimelineElements('[data-ait-heading-turn]');
@@ -1068,10 +1076,10 @@ class ChatGPTAdapter extends SiteAdapter {
         return this._queryTimelineElements('[data-turn][data-turn-id]');
     }
 
-    getTimelineTurnKey(element) {
+    getTimelineTurnKey(element, turns) {
         const nodeId = this._extractNodeIdFromDom(element);
         if (nodeId) return { nodeId };
-        const turns = this.getTimelineTurns();
+        turns ||= this.getTimelineTurns();
         const index = turns.indexOf(element);
         if (index < 0) return null;
         const users = turns.filter(turn => turn.getAttribute('data-ait-heading-turn') === 'user');
@@ -1081,6 +1089,26 @@ class ChatGPTAdapter extends SiteAdapter {
             userId: this.generateTurnId(user, users.indexOf(user)),
             role: element.getAttribute('data-ait-heading-turn')
         } : null;
+    }
+
+    getTimelineReadingQuestionId(turns, index, hasMarker) {
+        const promptSelector = '[data-turn="user"], [data-message-role="user"], '
+            + '[data-ait-heading-turn="user"], [data-chatgpt-search-unit-key$=":user"]';
+        for (; index >= 0; index--) {
+            const turn = turns[index];
+            const nodeId = this._extractNodeIdFromDom(turn);
+            const directId = nodeId && this.generateTurnIdFromIndex(nodeId);
+            if (directId && hasMarker(directId)) return directId;
+            const prompt = turn.matches(promptSelector) ? turn : turn.querySelector(promptSelector);
+            if (!prompt) continue;
+
+            // The virtual wrapper key may differ from the captured prompt ID.
+            const ids = this._getTimelineElementIds(prompt).map(id => this.generateTurnIdFromIndex(id));
+            const key = this.getTimelineTurnKey(turn, turns);
+            if (key?.userId) ids.push(key.userId);
+            return ids.find(hasMarker) || null;
+        }
+        return null;
     }
 
     findTimelineTurn(key) {

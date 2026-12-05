@@ -295,7 +295,7 @@ class TimelineManager {
         return this._getMessageRect(element).top - this._getScrollViewportTop() + this._getScrollTop();
     }
 
-    captureScrollAnchor(scrollTop = this._getScrollTop()) {
+    captureScrollAnchor(scrollTop = this._getScrollTop(), captureQuestion = false) {
         if (!this.scrollContainer) return null;
         const turns = this.adapter.getTimelineTurns?.() || [];
         const readingLine = scrollTop + (this.adapter.getScrollOffset?.() || 0);
@@ -312,8 +312,14 @@ class TimelineManager {
             } else high = middle - 1;
         }
         const element = turns[index];
-        const key = element && this.adapter.getTimelineTurnKey?.(element);
-        return key ? { key, offset: scrollTop - this._getMessageContentTop(element) } : null;
+        const key = element && this.adapter.getTimelineTurnKey?.(element, turns);
+        if (!key) return null;
+        const anchor = { key, offset: scrollTop - this._getMessageContentTop(element) };
+        if (captureQuestion) {
+            const questionId = this.adapter.getTimelineReadingQuestionId?.(turns, index, id => this.markerMap.has(id));
+            if (questionId) anchor.questionId = questionId;
+        }
+        return anchor;
     }
 
     resolveScrollAnchor(anchor) {
@@ -322,15 +328,21 @@ class TimelineManager {
         return element ? { element, scrollTop: this._getMessageContentTop(element) + anchor.offset } : null;
     }
 
-    restoreScrollAnchor(anchor, fallbackScrollTop) {
+    restoreScrollAnchor(anchor, fallbackScrollTop, onResolved) {
         const resolved = this.resolveScrollAnchor(anchor);
         this.setScrollTop(resolved?.scrollTop ?? fallbackScrollTop);
-        if (resolved) {
-            let element = resolved.element;
+        if (anchor?.key && Number.isFinite(anchor.offset) && this.adapter.findTimelineTurn) {
+            let element = resolved?.element;
+            let nextLookup = Date.now() + 100;
             this._startScrollNavigation(() => {
-                if (!element?.isConnected) element = this.adapter.findTimelineTurn?.(anchor.key);
-                if (!element) return null;
-                return this._getMessageContentTop(element) + anchor.offset;
+                if (!element?.isConnected && Date.now() >= nextLookup) {
+                    element = this.adapter.findTimelineTurn(anchor.key);
+                    nextLookup = Date.now() + 100;
+                }
+                if (!element?.isConnected) return null;
+                const scrollTop = this._getMessageContentTop(element) + anchor.offset;
+                onResolved?.(scrollTop);
+                return scrollTop;
             }, 0);
         }
         return resolved?.scrollTop ?? fallbackScrollTop;
@@ -2720,7 +2732,7 @@ class TimelineManager {
         const totalCount = this.markers.length;
         const scrollTop = this._getScrollTop();
         const { maxScrollTop, clientHeight } = this._getCleanScrollMetrics();
-        const anchor = this.captureScrollAnchor(scrollTop);
+        const anchor = this.captureScrollAnchor(scrollTop, true);
         return {
             scrollTop,
             anchor,
@@ -2922,8 +2934,11 @@ class TimelineManager {
 
         this.ui.trackContent.appendChild(pinMarker);
         this.autoBottomJumpFlash = { element: pinMarker, position };
+        if (this.ui.wrapper) this.updateTimelineGeometry();
         this.autoBottomJumpFlashTimer = setTimeout(() => {
+            const hasExtraSlot = Number.isFinite(this.autoBottomJumpFlash?.trackY);
             this._clearAutoBottomJumpFlashCandidate();
+            if (hasExtraSlot) this.updateTimelineGeometry();
         }, this.AUTO_BOTTOM_JUMP_CONFIRM_MS);
         return true;
     }
@@ -3047,6 +3062,7 @@ class TimelineManager {
     }
 
     captureTemporaryPinSlotAnchor(scrollTop, anchor) {
+        if (anchor?.questionId) return { markerId: anchor.questionId, after: true };
         if (this._apiTimelineMode && anchor?.key) {
             // 虚拟列表可能已替换当前轮次，而时间线仍引用旧元素。
             // 如果阅读锚点能直接定位提问，两个位置应共用同一轮次。
@@ -3126,7 +3142,7 @@ class TimelineManager {
         this.pinned.clear();
         this.pinnedIndexes.clear();
 
-        const anchor = position ? position.anchor : this.captureScrollAnchor(scrollTop);
+        const anchor = position ? position.anchor : this.captureScrollAnchor(scrollTop, sourceMarkerId == null);
         const slotAnchor = position || sourceMarkerId != null
             ? position?.slotAnchor : this.captureTemporaryPinSlotAnchor(scrollTop, anchor);
         this.temporaryPin = {
@@ -3843,9 +3859,13 @@ class TimelineManager {
         const pinSlotIndex = hasPinSlot
             ? this.getTemporaryPinSlotIndex(pin.scrollTop, pin.sourceMarkerId, pin.slotAnchor)
             : -1;
+        const flash = this.autoBottomJumpFlash;
+        const sharesPinSlot = hasPinSlot && flash
+            && this.getTemporaryPinSlotIndex(flash.position.scrollTop, null, flash.position.slotAnchor) === pinSlotIndex;
+        const pinSlotCount = hasPinSlot ? (sharesPinSlot ? 2 : 1) : 0;
 
         const gap = this.getCompactGap();
-        const slotCount = N + (hasPinSlot ? 1 : 0);
+        const slotCount = N + pinSlotCount;
         const totalHeight = Math.max(0, slotCount - 1) * gap;
         const requiredHeight = 2 * pad + totalHeight;
         this.contentHeight = Math.max(H, requiredHeight);
@@ -3854,7 +3874,7 @@ class TimelineManager {
 
         const startY = requiredHeight <= H ? (H - totalHeight) / 2 : pad;
         const adjusted = this.markers.map((_, i) => {
-            const slotIndex = i + (hasPinSlot && pinSlotIndex <= i ? 1 : 0);
+            const slotIndex = i + (hasPinSlot && pinSlotIndex <= i ? pinSlotCount : 0);
             return startY + slotIndex * gap;
         });
         
@@ -3863,6 +3883,7 @@ class TimelineManager {
             this.temporaryPin.slotIndex = pinSlotIndex;
             this.temporaryPin.trackY = startY + pinSlotIndex * gap;
         }
+        if (flash) flash.trackY = sharesPinSlot ? pin.trackY + gap : null;
         this.updateTimelineToolbarPosition();
         
         // ✅ 更新 dotN（经过 minGap 调整的圆点定位值）
@@ -5276,7 +5297,8 @@ class TimelineManager {
 
         const flash = this.autoBottomJumpFlash;
         if (flash) {
-            flash.element.style.setProperty('--timeline-pin-y', `${this.getTemporaryPinTrackY(flash.position)}px`);
+            const trackY = flash.trackY ?? this.getTemporaryPinTrackY(flash.position);
+            flash.element.style.setProperty('--timeline-pin-y', `${trackY}px`);
         }
 
         const tempPins = this.ui.timelineBar.querySelectorAll('.timeline-pin-marker');
@@ -5308,8 +5330,11 @@ class TimelineManager {
         pinMarker.addEventListener('click', (e) => {
             e.stopPropagation();
             if (!this.scrollContainer) return;
+            const pin = this.temporaryPin;
             this.setPinNavigationActive(true);
-            this.temporaryPin.scrollTop = this.restoreScrollAnchor(this.temporaryPin.anchor, this.temporaryPin.scrollTop);
+            pin.scrollTop = this.restoreScrollAnchor(pin.anchor, pin.scrollTop, scrollTop => {
+                pin.scrollTop = scrollTop;
+            });
             this.scheduleScrollSync?.();
         });
 

@@ -60,7 +60,7 @@ function browser(...args) {
         for (const mode of modes) {
             const suites = [];
             if (!newChatOnly && !routesOnly) {
-                if (mode === 'key') suites.push('runKeyHistoryRegressions');
+                if (mode === 'key') suites.push('runKeyHistoryRegressions', 'runPinEdgeRegressions');
                 suites.push('runScrollRegressions');
             }
             if (!newChatOnly) suites.push('runRouteRegressions');
